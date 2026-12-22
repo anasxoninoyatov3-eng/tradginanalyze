@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {"name": "app", "runtimeExecutable": ".venv\\Scripts\\python.exe", "runtimeArgs": ["backend/main.py", "--no-window"], "port": 8000}
+  ]
+}

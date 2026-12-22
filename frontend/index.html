@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0B0E11">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>AI Terminal</title>
+  <link rel="manifest" href="/static/manifest.json">
+  <link rel="icon" href="/static/icon-192.png">
+  <link rel="apple-touch-icon" href="/static/icon-192.png">
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.1.18/dist/index.global.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
+  <style type="text/tailwindcss">
+    @theme {
+      --color-bg: #0B0E11; --color-card: #161A1E; --color-line: #2B3139; --color-muted: #848E9C;
+      --color-gold: #FCD535; --color-up: #0ECB81; --color-down: #F6465D;
+    }
+    @layer base {
+      body { @apply bg-bg text-[#EAECEF] text-sm antialiased; color-scheme: dark; }
+      input, select { @apply bg-card border border-line rounded-lg px-3 min-h-10 text-base outline-none focus:border-gold; }
+      button { @apply cursor-pointer disabled:opacity-40 disabled:cursor-wait; }
+      summary { @apply cursor-pointer select-none font-semibold py-1; }
+    }
+    @layer components {
+      .card { @apply bg-card border border-line rounded-xl p-3; }
+      .pill { @apply border border-line rounded-lg px-3 min-h-9 whitespace-nowrap aria-pressed:border-gold aria-pressed:text-gold; }
+      .btn { @apply rounded-lg px-4 min-h-10 font-semibold border border-line; }
+      .stat { @apply border border-line rounded-lg px-2 py-1; }
+      .glow { box-shadow: 0 0 14px rgb(252 213 53 / .55); }
+    }
+  </style>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <form id="login" class="card max-w-sm mx-auto mt-16 flex flex-col gap-3" hidden>
+    <label for="password">Parol (kompyuterdagi server oynasida)</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <button class="btn bg-gold text-black">Kirish</button>
+  </form>
+
+  <div id="app" class="max-w-[1500px] mx-auto px-2 pb-28" hidden>
+    <header class="flex flex-wrap items-center gap-2 py-2">
+      <div id="symbols" class="flex gap-1 flex-wrap"></div>
+      <form id="search" class="flex"><input id="custom" class="w-28 uppercase" placeholder="Qidirish" maxlength="20" autocapitalize="characters" aria-label="Juftlik qidirish"></form>
+      <div id="timeframes" class="flex gap-1 flex-wrap"></div>
+      <button id="copilot-btn" class="btn glow text-gold border-gold ml-auto"><i class="fa-solid fa-microphone-lines mr-1" aria-hidden="true"></i> AI Voice Co-Pilot</button>
+    </header>
+
+    <div class="grid gap-2 lg:grid-cols-[minmax(0,1fr)_400px]">
+      <main class="flex flex-col gap-2 min-w-0">
+        <section class="card">
+          <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <strong id="pair" class="text-base"></strong>
+            <span id="price" class="text-2xl font-bold tabular-nums">—</span>
+            <span id="change"></span>
+            <span id="funding" class="ml-auto text-xs border border-line rounded px-2 py-0.5">Funding —</span>
+            <span id="live" class="text-xs text-muted">● ulanmoqda</span>
+          </div>
+          <div id="chart" class="h-[320px] sm:h-[440px] lg:h-[560px] mt-2"></div>
+          <p class="text-xs text-muted flex gap-3 mt-1"><span class="text-[#4aa3ff]">EMA 20</span><span class="text-[#c77dff]">EMA 50</span><span class="text-gold">EMA 200</span></p>
+          <div class="mt-2">
+            <div class="flex justify-between text-xs"><span id="bid-pct" class="text-up">Xarid —</span><span class="text-muted">Order book</span><span id="ask-pct" class="text-down">Sotuv —</span></div>
+            <div class="h-2 rounded bg-down overflow-hidden mt-1"><div id="bid-bar" class="h-full bg-up" style="width:50%"></div></div>
+          </div>
+        </section>
+        <div class="flex gap-2">
+          <button id="analyze" class="btn bg-gold text-black border-gold flex-1">AI tahlil</button>
+          <button id="replay" class="btn" hidden><i class="fa-solid fa-volume-high mr-1" aria-hidden="true"></i> Eshitish</button>
+        </div>
+        <p id="status" role="status" class="text-muted min-h-5"></p>
+      </main>
+
+      <aside class="flex flex-col gap-2 min-w-0">
+        <details id="copilot" class="card">
+          <summary>AI Co-Pilot</summary>
+          <form id="ask" class="flex gap-2 mt-2">
+            <input id="question" class="flex-1 min-w-0" placeholder="Masalan: ETH long ochsa bo'ladimi?" maxlength="500">
+            <button class="btn">So'rash</button>
+          </form>
+          <label class="flex items-center gap-2 mt-2"><input id="voice-on" type="checkbox" class="size-4" checked> Javobni ovozda o'qish</label>
+          <canvas id="wave" class="w-full h-12 mt-2"></canvas>
+          <p id="voice-hint" class="text-xs text-muted"></p>
+        </details>
+
+        <div id="report" class="flex flex-col gap-2"></div>
+
+        <details class="card" open>
+          <summary>Trading &amp; Auto-Bet</summary>
+          <div class="flex flex-col gap-2 mt-2">
+            <div class="flex gap-2">
+              <select id="mode" class="flex-1" aria-label="Savdo rejimi"><option value="paper">Paper (virtual)</option><option value="testnet">Futures Testnet</option></select>
+              <select id="risk" aria-label="Bir savdodagi risk"><option value="0.5">Risk 0.5%</option><option value="1">Risk 1%</option><option value="1.5">Risk 1.5%</option><option value="2">Risk 2%</option></select>
+            </div>
+            <label class="flex items-center gap-2"><input id="auto" type="checkbox" class="size-4"> Auto-Execute (ishonch 80% dan yuqori)</label>
+            <label class="flex items-center gap-2"><input id="watch" type="checkbox" class="size-4"> <span id="watch-label">Auto-Watch</span></label>
+            <div id="stats" class="grid grid-cols-2 gap-2"></div>
+            <div id="trades" class="flex flex-col gap-1"></div>
+            <button id="reset" class="btn text-muted">Paper hisobni nollash</button>
+          </div>
+        </details>
+      </aside>
+    </div>
+  </div>
+
+  <button id="mic" class="fixed right-4 bottom-5 size-16 rounded-full bg-gold text-black text-2xl glow touch-none select-none z-10" aria-label="Gapirish" hidden><i class="fa-solid fa-microphone" aria-hidden="true"></i></button>
+  <div id="toast" class="fixed left-3 right-24 bottom-6 card border-gold z-10 max-w-md" hidden></div>
+
+  <script src="/static/voice.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

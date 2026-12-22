@@ -1,0 +1,4 @@
+[hidden] { display: none !important; }
+body { overflow-x: hidden; }
+#mic.recording { background: #F6465D; color: #fff; animation: pulse 1s infinite; }
+@keyframes pulse { 50% { transform: scale(1.08); } }
