@@ -56,6 +56,7 @@ class Settings:
     port: int
     https_port: int
     log_level: str
+    hosted: bool = False  # running behind a hosting provider's HTTPS proxy
 
 
 def _app_password(env_file: Path) -> str:
@@ -74,6 +75,10 @@ def _app_password(env_file: Path) -> str:
 def load_settings() -> Settings:
     env_file = ROOT / ".env"
     load_dotenv(env_file)
+    hosted = bool(_text("RENDER"))  # Render sets this on every service
+    if hosted and len(_text("APP_PASSWORD")) < 12:
+        # The app is reachable from the whole internet, so a generated or short password is not enough.
+        raise ConfigError("Set APP_PASSWORD to at least 12 characters in the Render dashboard")
     key = _text("GEMINI_API_KEY")
     if not key:
         raise ConfigError("GEMINI_API_KEY is not set (see .env.example)")
@@ -88,8 +93,9 @@ def load_settings() -> Settings:
         testnet_secret=_text("BINANCE_TESTNET_SECRET"),
         symbols=_list("DEFAULT_SYMBOLS", ("BTC/USDT", "ETH/USDT", "SOL/USDT")),
         app_password=_app_password(env_file),
-        host=_text("APP_HOST", "0.0.0.0"),
-        port=_port("APP_PORT", 8000),
+        host="0.0.0.0" if hosted else _text("APP_HOST", "0.0.0.0"),
+        port=_port("PORT", 10000) if hosted else _port("APP_PORT", 8000),
+        hosted=hosted,
         https_port=_port("APP_HTTPS_PORT", 8443),
         log_level=_text("LOG_LEVEL", "INFO").upper(),
     )

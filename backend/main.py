@@ -435,18 +435,20 @@ async def serve(settings: Settings, show_window: bool) -> None:
         async with BinanceDataClient() as data:
             terminal = Terminal(settings, data, gemini, eleven, trader)
             app = create_app(terminal)
-            address = lan_address() if settings.host == "0.0.0.0" else None
+            address = lan_address() if settings.host == "0.0.0.0" and not settings.hosted else None
             common = {"app": app, "host": settings.host, "log_level": "warning", "lifespan": "off"}
             servers = [uvicorn.Server(uvicorn.Config(port=settings.port, **common))]
-            cert, key = certificate(ROOT / "data" / "certs", address)
-            servers.append(uvicorn.Server(uvicorn.Config(
-                port=settings.https_port, ssl_certfile=str(cert), ssl_keyfile=str(key), **common)))
-
-            print(f"\nKompyuterda:          http://localhost:{settings.port}")
-            if address:
-                print(f"Telefonda:            http://{address}:{settings.port}")
-                print(f"Telefonda mikrofon:   https://{address}:{settings.https_port}")
-            print(f"Parol:                {settings.app_password}\nTo'xtatish: Ctrl+C\n", flush=True)
+            if settings.hosted:  # the provider terminates HTTPS; keep the password out of its logs
+                print(f"Server {settings.port}-portda ishga tushdi", flush=True)
+            else:
+                cert, key = certificate(ROOT / "data" / "certs", address)
+                servers.append(uvicorn.Server(uvicorn.Config(
+                    port=settings.https_port, ssl_certfile=str(cert), ssl_keyfile=str(key), **common)))
+                print(f"\nKompyuterda:          http://localhost:{settings.port}")
+                if address:
+                    print(f"Telefonda:            http://{address}:{settings.port}")
+                    print(f"Telefonda mikrofon:   https://{address}:{settings.https_port}")
+                print(f"Parol:                {settings.app_password}\nTo'xtatish: Ctrl+C\n", flush=True)
 
             background = [
                 asyncio.create_task(terminal.stream.run(terminal.known_symbols)),
@@ -455,7 +457,7 @@ async def serve(settings: Settings, show_window: bool) -> None:
             running = [asyncio.create_task(server.serve()) for server in servers]
             background.append(asyncio.create_task(data.warm_up()))
             try:
-                if show_window:
+                if show_window and not settings.hosted:
                     for _ in range(100):
                         if servers[0].started:
                             # The key is in the URL fragment, which is never sent to a server.

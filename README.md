@@ -48,6 +48,15 @@ ruxsat beradi, shuning uchun server o'zi imzolagan sertifikat yaratadi. Telefon 
 ko'rsatadi: faqat o'z kompyuteringiz manzili ekanini tekshirib, davom eting.
 Windows Firewall so'rasa, faqat "Private networks"ga ruxsat bering. Portlarni internetga ochmang.
 
+## Render'ga joylashtirish
+
+1. render.com ga GitHub bilan kiring, **New > Blueprint** ni bosib shu repozitoriyni tanlang (`render.yaml` o'qiladi).
+2. `GEMINI_API_KEY`, `APP_PASSWORD` (kamida 12 belgi), `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` ni kiriting.
+3. Berilgan `https://...onrender.com` manzilini oching.
+
+Bepul tarifda server harakatsiz qolsa uxlaydi va `data/` dagi savdo tarixi saqlanmaydi: Auto-Watch va
+Stop-Loss kuzatuvi uyqu paytida ishlamaydi.
+
 ## Savdo qoidalari
 
 - Paper: virtual $10,000, komissiya 0.04%, leverage 5x gacha, spot narxi bo'yicha.
