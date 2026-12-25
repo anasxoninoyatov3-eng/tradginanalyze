@@ -16,13 +16,13 @@ import subprocess
 import sys
 import time
 import webbrowser
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Literal
 
 import pandas as pd
 import uvicorn
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -33,9 +33,9 @@ from binance_stream import BinanceStream, stream_name  # noqa: E402
 from config import CONTEXT, ROOT, TIMEFRAMES, ConfigError, Settings, load_settings  # noqa: E402
 from elevenlabs_service import ElevenLabsError, ElevenLabsService  # noqa: E402
 from gemini_service import DISCLAIMER_UZ, AIError, GeminiService  # noqa: E402
-from indicators import detect_signals  # noqa: E402
+from indicators import detect_signals, opportunity_score  # noqa: E402
 from market_data import BinanceDataClient, MarketDataError  # noqa: E402
-from trader import AUTO_MIN_CONFIDENCE, MODES, TestnetBroker, TradeError, Trader  # noqa: E402
+from trader import AUTO_MIN_CONFIDENCE, MAX_OPEN, MODES, TestnetBroker, TradeError, Trader  # noqa: E402
 
 log = logging.getLogger("terminal")
 FRONTEND = ROOT / "frontend"
@@ -56,6 +56,8 @@ class Terminal:
         self.audio_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
         self._last_watch: dict[str, float] = {}
+        self.decisions: deque[dict] = deque(maxlen=8)  # what the autopilot did, newest first
+        self.autopilot_next = 0.0
         self.stream = BinanceStream(self.wanted_streams, self.on_price, self.on_candle_close)
 
     # --- settings ----------------------------------------------------------
@@ -71,14 +73,25 @@ class Terminal:
                 "symbol": get("watch_symbol", self.settings.symbols[0]),
                 "timeframe": get("watch_timeframe", "15m"),
             },
+            "autopilot": {
+                "enabled": get("autopilot", "0") == "1",
+                "minutes": int(get("autopilot_minutes", "15")),
+                "confidence": int(get("autopilot_confidence", "70")),
+                "timeframe": get("autopilot_timeframe", "15m"),
+            },
+            "deep": get("deep", "0") == "1",
         }
 
     # --- live stream -------------------------------------------------------
 
+    def external(self, symbol: str) -> bool:
+        check = getattr(self.data, "external", None)
+        return bool(check and check(symbol))
+
     def wanted_streams(self) -> set[str]:
-        streams = {f"{stream_name(s)}@aggTrade" for s in self.trader.active_symbols()}
+        streams = {f"{stream_name(s)}@aggTrade" for s in self.trader.active_symbols() if not self.external(s)}
         watch = self.state_settings()["watch"]
-        if watch["enabled"]:
+        if watch["enabled"] and not self.external(watch["symbol"]):
             streams.add(f"{stream_name(watch['symbol'])}@kline_{watch['timeframe']}")
         return streams
 
@@ -118,6 +131,87 @@ class Terminal:
         except Exception:
             log.exception("Auto-watch crashed")
 
+    async def poll_external_forever(self) -> None:
+        """Gate.io coins have no Binance stream: poll their prices and candle closes."""
+        last_closed: dict[tuple[str, str], int] = {}
+        tick = 0
+        while True:
+            try:
+                for symbol in [s for s in self.trader.active_symbols() if self.external(s)]:
+                    price = await self.data.fetch_price(symbol)
+                    self.stream.prices[symbol] = price
+                    await self.on_price(symbol, price)
+                watch = self.state_settings()["watch"]
+                key = (watch["symbol"], watch["timeframe"])
+                if tick % 5 == 0 and watch["enabled"] and self.external(key[0]):
+                    _, rows = await self.data.fetch_klines(*key, limit=3)
+                    opened = int(rows[-2][0])
+                    if last_closed.setdefault(key, opened) != opened:
+                        last_closed[key] = opened
+                        self.on_candle_close(*key)
+            except MarketDataError as exc:
+                log.warning("Gate.io poll failed: %s", exc)
+            except Exception:
+                log.exception("Gate.io poll crashed")
+            tick += 1
+            await asyncio.sleep(4)
+
+    # --- autopilot ---------------------------------------------------------
+
+    async def autopilot_pick(self, timeframe: str) -> str | None:
+        """Cheap indicator scan of the watchlist; only the clearest coin is sent to the AI."""
+        busy = {t["symbol"] for t in self.trader.trades("paper", ("pending", "open"))}
+        best, best_score = None, 0.0
+        for symbol in self.settings.symbols:
+            if symbol in busy:
+                continue
+            try:
+                _, rows = await self.data.fetch_klines(symbol, timeframe)
+            except MarketDataError as exc:
+                log.warning("Autopilot scan of %s failed: %s", symbol, exc)
+                continue
+            if len(rows) < 210:
+                continue
+            frame = pd.DataFrame(rows, columns=["timestamp", "open", "high", "low", "close", "volume"])
+            score = abs(opportunity_score(frame.iloc[:-1]))
+            if score > best_score:
+                best, best_score = symbol, score
+        return best
+
+    def note(self, text: str) -> None:
+        self.decisions.appendleft({"time": time.time(), "text": text})
+
+    async def autopilot_step(self) -> None:
+        config = self.state_settings()["autopilot"]
+        if len(self.trader.trades("paper", ("pending", "open"))) >= MAX_OPEN:
+            self.note(f"{MAX_OPEN} ta savdo faol, yangisi ochilmaydi")
+        elif self.trader.daily_loss_reached("paper", self.trader.paper_balance()):
+            self.note("Kunlik zarar chegarasi: bugun savdo yo'q")
+        elif not (symbol := await self.autopilot_pick(config["timeframe"])):
+            self.note("Aniq imkoniyat topilmadi")
+        else:
+            event = await self.analyze(symbol, config["timeframe"], source="autopilot")
+            report = event["report"]
+            self.note(f"{symbol}: {report['bias']} {report['confidence']}% — "
+                      f"{event['auto_trade'] or 'savdo ochilmadi (ishonch yetarli emas)'}")
+            await self.broadcast({"type": "analysis", **event})
+        await self.broadcast({"type": "trades"})
+
+    async def autopilot_forever(self) -> None:
+        while True:
+            config = self.state_settings()["autopilot"]
+            if not config["enabled"]:
+                self.autopilot_next = 0.0
+            elif time.time() >= self.autopilot_next:
+                self.autopilot_next = time.time() + config["minutes"] * 60
+                try:
+                    await self.autopilot_step()
+                except (MarketDataError, AIError, TradeError) as exc:
+                    self.note(f"Xato: {exc}")
+                except Exception:
+                    log.exception("Autopilot crashed")
+            await asyncio.sleep(2)
+
     async def sync_testnet_forever(self) -> None:
         while True:
             try:
@@ -138,14 +232,16 @@ class Terminal:
 
     async def analyze(self, symbol: str, timeframe: str, *, question: str = "",
                       source: str = "manual", signals: list[str] | None = None) -> dict:
+        deep = self.state_settings()["deep"] and source in ("manual", "voice")
         async with self.ai_lock:
             snapshot = await self.data.fetch_snapshot(symbol, (timeframe, *CONTEXT[timeframe]))
-            report, model = await self.gemini.analyze(snapshot, timeframe, question)
+            report, model = await self.gemini.analyze(snapshot, timeframe, question, deep=deep)
         event = {
             "id": secrets.token_urlsafe(8), "symbol": snapshot["symbol"], "timeframe": timeframe,
             "price": snapshot["current_price"], "funding": snapshot["funding"], "model": model,
             "report": report.model_dump(), "signals": signals or [], "question": question,
             "disclaimer": DISCLAIMER_UZ, "source": source, "created": time.time(), "auto_trade": None,
+            "market": snapshot.get("source", "Binance spot"),
         }
         self.reports[event["id"]] = event
         while len(self.reports) > 30:
@@ -157,9 +253,17 @@ class Terminal:
     async def auto_execute(self, event: dict) -> str | None:
         """Trade the bias side when enabled and confidence is high enough."""
         config, report = self.state_settings(), event["report"]
-        if not config["auto_execute"] or report["bias"] == "Neutral" or report["confidence"] <= AUTO_MIN_CONFIDENCE:
+        if report["bias"] == "Neutral":
             return None
-        mode = config["mode"]
+        if event.get("source") == "autopilot":  # virtual money only, with its own threshold
+            pilot = config["autopilot"]
+            if not pilot["enabled"] or report["confidence"] < pilot["confidence"]:
+                return None
+            mode = "paper"
+        elif config["auto_execute"] and report["confidence"] > AUTO_MIN_CONFIDENCE:
+            mode = config["mode"]
+        else:
+            return None
         try:
             equity = (self.trader.paper_balance() if mode == "paper"
                       else await self.trader.broker.balance() if self.trader.broker else 0)
@@ -178,6 +282,8 @@ class Terminal:
         if time.time() - event["created"] > REPORT_TTL:
             raise TradeError("Tahlil eskirgan, qaytadan tahlil qiling")
         setup = event["report"]["bullish_setup" if side == "long" else "bearish_setup"]
+        if mode == "testnet" and self.external(event["symbol"]):
+            raise TradeError("Bu tanga uchun faqat Paper rejimi ishlaydi")
         price = await self.data.fetch_price(event["symbol"])
         trade = await self.trader.place(
             mode=mode, symbol=event["symbol"], side=side, setup=setup, price=price,
@@ -232,6 +338,11 @@ class SettingsBody(BaseModel):
     watch_enabled: bool | None = None
     watch_symbol: str | None = Field(default=None, max_length=20)
     watch_timeframe: Literal[TIMEFRAMES] | None = None
+    autopilot: bool | None = None
+    autopilot_minutes: Literal[5, 15, 30, 60] | None = None
+    autopilot_confidence: int | None = Field(default=None, ge=60, le=90)
+    autopilot_timeframe: Literal[TIMEFRAMES] | None = None
+    deep: bool | None = None
 
 
 def password_ok(terminal: Terminal, supplied: str) -> bool:
@@ -280,9 +391,19 @@ def create_app(terminal: Terminal) -> FastAPI:
         }
 
     @app.get("/api/klines")
-    async def klines(symbol: str, timeframe: Literal[TIMEFRAMES], t: Terminal = auth) -> dict:
-        symbol, rows = await t.data.fetch_klines(symbol[:20], timeframe)
-        return {"symbol": symbol, "candles": rows}
+    async def klines(symbol: str, timeframe: Literal[TIMEFRAMES], limit: int = Query(600, ge=2, le=600),
+                     t: Terminal = auth) -> dict:
+        symbol, rows = await t.data.fetch_klines(symbol[:20], timeframe, limit=limit)
+        return {"symbol": symbol, "candles": rows, "source": "gate" if t.external(symbol) else "binance"}
+
+    @app.get("/api/market")
+    async def market(t: Terminal = auth) -> dict:
+        watch = await t.data.watchlist(t.settings.symbols)
+        try:
+            movers = await t.data.movers()
+        except MarketDataError:
+            movers = []
+        return {"watchlist": watch, "movers": movers}
 
     @app.get("/api/funding")
     async def funding(symbol: str, t: Terminal = auth) -> dict:
@@ -315,7 +436,9 @@ def create_app(terminal: Terminal) -> FastAPI:
     @app.get("/api/trades")
     async def trades(mode: Literal[MODES] = "paper", t: Terminal = auth) -> dict:
         prices = dict(t.stream.prices)
-        return {"trades": t.trader.trades(mode, limit=50), "stats": t.trader.stats(mode, prices), "prices": prices}
+        return {"trades": t.trader.trades(mode, limit=50), "stats": t.trader.stats(mode, prices), "prices": prices,
+                "autopilot": {"log": list(t.decisions),
+                              "next_in": max(0, int(t.autopilot_next - time.time())) if t.autopilot_next else None}}
 
     @app.post("/api/trade")
     async def trade(body: TradeBody, t: Terminal = auth) -> dict:
@@ -345,6 +468,8 @@ def create_app(terminal: Terminal) -> FastAPI:
         changes = body.model_dump(exclude_none=True)
         if "watch_symbol" in changes:
             changes["watch_symbol"] = await t.data.check_symbol(changes["watch_symbol"])
+        if "autopilot" in changes:
+            t.autopilot_next = 0.0  # start scanning right away
         for key, value in changes.items():
             t.trader.set_setting(key, int(value) if isinstance(value, bool) else value)
         state = t.state_settings()
@@ -453,6 +578,8 @@ async def serve(settings: Settings, show_window: bool) -> None:
             background = [
                 asyncio.create_task(terminal.stream.run(terminal.known_symbols)),
                 asyncio.create_task(terminal.sync_testnet_forever()),
+                asyncio.create_task(terminal.poll_external_forever()),
+                asyncio.create_task(terminal.autopilot_forever()),
             ]
             running = [asyncio.create_task(server.serve()) for server in servers]
             background.append(asyncio.create_task(data.warm_up()))

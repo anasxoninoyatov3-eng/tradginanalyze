@@ -16,6 +16,8 @@ let market = null;       // live Binance socket
 let generation = 0;      // drops messages from sockets of an earlier pair or timeframe
 let hostIndex = 0;
 let dirty = false;
+let pollTimer = 0;       // Gate.io coins are polled, they have no Binance stream
+let busy = false;        // an AI request is running
 
 // --- helpers -----------------------------------------------------------------
 
@@ -122,7 +124,7 @@ function emaValues(period) {
 
 function drawHistory() {
   const last = candles[candles.length - 1];
-  const precision = last.close >= 100 ? 2 : last.close >= 1 ? 4 : 8;
+  const precision = last.close >= 100 ? 2 : last.close >= 1 ? 4 : last.close >= 0.01 ? 5 : 8;
   candleSeries.applyOptions({ priceFormat: { type: "price", precision, minMove: 10 ** -precision } });
   candleSeries.setData(candles);
   volumeSeries.setData(candles.map(volumeBar));
@@ -200,6 +202,29 @@ function onTicker(t) {
   $("change").className = change >= 0 ? "text-up" : "text-down";
 }
 
+function pollMarket(id) {
+  $("live").textContent = "● jonli (3s)";
+  $("live").className = "text-xs text-up";
+  $("bid-pct").textContent = "Xarid —";
+  $("ask-pct").textContent = "Sotuv —";
+  $("bid-bar").style.width = "50%";
+  const tick = async () => {
+    try {
+      const { candles: rows } = await api(`/api/klines?${new URLSearchParams({ symbol: state.symbol, timeframe: state.timeframe, limit: 3 })}`);
+      if (id !== generation) return;
+      rows.forEach(([t, o, h, l, c, v]) => onKline({ t, o, h, l, c, v }));
+      $("live").textContent = "● jonli (3s)";
+      $("live").className = "text-xs text-up";
+    } catch {
+      if (id !== generation) return;
+      $("live").textContent = "● uzildi";
+      $("live").className = "text-xs text-down";
+    }
+    pollTimer = setTimeout(tick, 3000);
+  };
+  tick();
+}
+
 function connectMarket(id) {
   const name = state.symbol.replace("/", "").toLowerCase();
   const streams = [`${name}@kline_${state.timeframe}`, `${name}@aggTrade`, `${name}@depth20@100ms`, `${name}@miniTicker`];
@@ -226,13 +251,17 @@ function connectMarket(id) {
 async function loadMarket() {
   const id = ++generation;
   market?.close();
+  clearTimeout(pollTimer);
   try {
     const data = await api(`/api/klines?${new URLSearchParams({ symbol: state.symbol, timeframe: state.timeframe })}`);
     if (id !== generation) return;
     candles = data.candles.map((row) => toCandle(...row));
     drawHistory();
     showPrice(candles[candles.length - 1].close);
-    connectMarket(id);
+    const external = data.source === "gate";
+    $("source").textContent = external ? "Manba: Gate.io futures" : "Manba: Binance spot";
+    if (external) pollMarket(id);
+    else connectMarket(id);
     api(`/api/funding?symbol=${encodeURIComponent(state.symbol)}`).then(({ funding }) => {
       if (id !== generation) return;
       const rate = funding?.rate_pct;
@@ -317,13 +346,18 @@ function showReport(event) {
   state.report = event;
   const r = event.report;
   const [label, tone] = BIAS[r.bias];
+  const meter = el("div", undefined, "meter my-2");
+  const fill = el("div");
+  fill.style.width = `${r.confidence}%`;
+  meter.append(fill);
   const head = box("AI xulosa", "fa-robot text-gold",
-    el("p", `${label} · ${r.confidence}%`, `text-xl font-bold ${tone}`),
+    el("p", `${label} · ${r.confidence}%`, `text-2xl font-bold ${tone}`), meter,
     el("p", r.voice_summary_uz));
+  if (r.reasons?.length) head.append(el("p", "Sabablar:", "font-semibold mt-2"), list(r.reasons));
   if (event.question) head.append(el("p", `Savol: ${event.question}`, "text-muted text-xs"));
   if (event.signals.length) head.append(el("p", `Signal: ${event.signals.join(", ")}`, "text-gold text-xs"));
   if (event.auto_trade) head.append(el("p", event.auto_trade, "text-gold"));
-  head.append(el("p", `${event.symbol} ${event.timeframe} · ${event.model}`, "text-muted text-xs"));
+  head.append(el("p", `${event.symbol} ${event.timeframe} · ${event.market} · ${event.model}`, "text-muted text-xs"));
   const structure = box("Bozor tuzilishi", "fa-layer-group", el("p", r.structure.trend),
     el("p", `Support: ${r.structure.support_levels.map(fmt).join(" · ") || "—"}`, "text-up"),
     el("p", `Resistance: ${r.structure.resistance_levels.map(fmt).join(" · ") || "—"}`, "text-down"),
@@ -343,11 +377,14 @@ function clearReport() {
 }
 
 async function speak(event) {
+  busy = true; // keeps hands-free listening quiet until the clip starts
   try {
     await Voice.play(await api("/api/tts", { id: event.id }));
   } catch (error) {
     $("voice-hint").textContent = `Ovoz xizmati ishlamadi: ${error.message}`;
     Voice.speakWithBrowser(event.report.voice_summary_uz);
+  } finally {
+    busy = false;
   }
 }
 
@@ -361,12 +398,14 @@ function presentAnalysis(event) {
 async function runAI(path, body, message) {
   const buttons = [$("analyze"), $("mic"), $("ask").querySelector("button")];
   buttons.forEach((b) => { b.disabled = true; });
+  busy = true;
   setStatus(message);
   try {
     presentAnalysis(await api(path, body));
   } catch (error) {
     setStatus(error.message, true);
   } finally {
+    busy = false;
     buttons.forEach((b) => { b.disabled = false; });
   }
 }
@@ -386,6 +425,13 @@ function applySettings(settings) {
     ? `Auto-Watch: ${settings.watch.symbol} ${settings.watch.timeframe}`
     : "Auto-Watch (har sham yopilishida signal izlaydi)";
   $("reset").hidden = settings.mode !== "paper";
+  $("deep").checked = settings.deep;
+  const pilot = settings.autopilot;
+  $("ap-toggle").setAttribute("aria-pressed", String(pilot.enabled));
+  $("ap-toggle").textContent = pilot.enabled ? "To'xtatish" : "Yoqish";
+  $("ap-minutes").value = String(pilot.minutes);
+  $("ap-confidence").value = String(pilot.confidence);
+  $("ap-timeframe").value = pilot.timeframe;
 }
 
 async function saveSettings(changes) {
@@ -401,7 +447,8 @@ async function saveSettings(changes) {
 async function loadTrades() {
   if (!state.settings) return;
   try {
-    const { trades, stats } = await api(`/api/trades?mode=${state.settings.mode}`);
+    const { trades, stats, autopilot } = await api(`/api/trades?mode=${state.settings.mode}`);
+    showAutopilot(autopilot);
     const cells = [
       ["Balans", stats.balance === null ? "Testnet" : `$${fmt(stats.balance)}`],
       ["Yopilgan PnL", `$${fmt(stats.pnl)}`], ["Ochiq PnL", `$${fmt(stats.unrealized)}`],
@@ -440,6 +487,40 @@ async function loadTrades() {
   }
 }
 
+function showAutopilot({ log, next_in: next }) {
+  const enabled = state.settings.autopilot.enabled;
+  $("ap-status").textContent = !enabled ? "O'chirilgan"
+    : next ? `Ishlayapti · keyingi tekshiruv ${Math.floor(next / 60)}:${String(next % 60).padStart(2, "0")} dan keyin` : "Bozorni tekshirmoqda…";
+  $("ap-status").className = `text-xs ${enabled ? "text-up" : "text-muted"}`;
+  $("ap-log").replaceChildren(...log.slice(0, 4).map((d) =>
+    el("li", `${new Date(d.time * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${d.text}`)));
+}
+
+// --- market overview ---------------------------------------------------------
+
+function coin({ symbol, price, change }) {
+  const node = button("", () => select(symbol, state.timeframe), "coin");
+  node.dataset.symbol = symbol;
+  node.setAttribute("aria-pressed", String(symbol === state.symbol));
+  const tone = change >= 0 ? "text-up" : "text-down";
+  node.append(el("div", symbol.replace("/USDT", ""), "font-semibold"),
+    el("div", `${fmt(price)} `, "text-xs tabular-nums"));
+  node.lastChild.append(el("span", `${change > 0 ? "+" : ""}${(change ?? 0).toFixed(2)}%`, tone));
+  return node;
+}
+
+async function loadOverview() {
+  try {
+    const { watchlist, movers } = await api("/api/market");
+    $("symbols").replaceChildren(...watchlist.map(coin));
+    $("movers").replaceChildren(...movers.map(coin));
+    const shown = [...watchlist, ...movers].find((c) => c.symbol === state.symbol);
+    if (shown && $("source").textContent.includes("Gate")) onTicker({ c: shown.price, o: shown.price / (1 + shown.change / 100) });
+  } catch (error) {
+    setStatus(error.message, true);
+  }
+}
+
 // --- server events -----------------------------------------------------------
 
 function connectEvents() {
@@ -464,7 +545,7 @@ function connectEvents() {
 // --- controls ----------------------------------------------------------------
 
 function markPills() {
-  for (const node of $("symbols").children) node.setAttribute("aria-pressed", String(node.textContent === state.symbol));
+  for (const node of [...$("symbols").children, ...$("movers").children]) node.setAttribute("aria-pressed", String(node.dataset.symbol === state.symbol));
   for (const node of $("timeframes").children) node.setAttribute("aria-pressed", String(node.textContent === state.timeframe));
   $("pair").textContent = state.symbol;
 }
@@ -497,6 +578,26 @@ async function startTalking() {
   } catch (error) {
     micError(error);
   }
+}
+
+function showHands() {
+  const on = Voice.hearing();
+  $("hands").setAttribute("aria-pressed", String(on));
+  $("hands").querySelector("span").textContent = `Eshitish rejimi: ${on ? "yoqiq" : "o'chiq"}`;
+  $("voice-hint").textContent = on ? "Gapiravering: to'xtaganingizda savol yuboriladi." : "";
+}
+
+async function toggleHands() {
+  if (Voice.hearing()) Voice.stopListening();
+  else if (!Voice.supported()) return startTalking(); // shows why the microphone is unavailable
+  else {
+    try {
+      await Voice.listen((audio) => ask({ audio }), micError, () => busy);
+    } catch (error) {
+      micError(error);
+    }
+  }
+  showHands();
 }
 
 function bindMic() {
@@ -548,6 +649,12 @@ function bindControls() {
   $("risk").onchange = () => saveSettings({ risk_pct: +$("risk").value });
   $("auto").onchange = () => saveSettings({ auto_execute: $("auto").checked });
   $("watch").onchange = () => saveSettings({ watch_enabled: $("watch").checked, watch_symbol: state.symbol, watch_timeframe: state.timeframe });
+  $("deep").onchange = () => saveSettings({ deep: $("deep").checked });
+  $("ap-toggle").onclick = () => saveSettings({ autopilot: !state.settings.autopilot.enabled });
+  $("ap-minutes").onchange = () => saveSettings({ autopilot_minutes: +$("ap-minutes").value });
+  $("ap-confidence").onchange = () => saveSettings({ autopilot_confidence: +$("ap-confidence").value });
+  $("ap-timeframe").onchange = () => saveSettings({ autopilot_timeframe: $("ap-timeframe").value });
+  $("hands").onclick = toggleHands;
   $("reset").onclick = async () => {
     if (!confirm("Paper balans va tarix o'chirilsinmi?")) return;
     await api("/api/paper/reset", {}).catch((error) => toast(error.message));
@@ -567,7 +674,6 @@ async function start() {
   $("login").hidden = true;
   $("app").hidden = false;
   $("mic").hidden = false;
-  $("symbols").replaceChildren(...state.config.symbols.map((s) => button(s, () => select(s, state.timeframe), "pill")));
   $("timeframes").replaceChildren(...state.config.timeframes.filter((t) => t !== "1d").map((t) => button(t, () => select(state.symbol, t), "pill")));
   $("mode").options[1].disabled = !state.config.testnet;
   if (!state.config.testnet) $("mode").options[1].textContent = "Testnet (kalit yo'q)";
@@ -576,6 +682,8 @@ async function start() {
   createChart();
   bindControls();
   select(state.config.symbols[0], state.timeframe);
+  loadOverview();
+  setInterval(() => { if (!document.hidden) loadOverview(); }, 15000);
   connectEvents();
   loadTrades();
   setInterval(() => { if (!document.hidden) loadTrades(); }, 5000);

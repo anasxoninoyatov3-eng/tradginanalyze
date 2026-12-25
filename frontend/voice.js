@@ -65,7 +65,7 @@ const Voice = (() => {
     source.buffer = buffer;
     source.connect(analyser);
     analyser.connect(ctx.destination);
-    source.onended = stopVisualizer;
+    source.onended = () => { source = null; stopVisualizer(); };
     source.start();
     visualize(analyser);
   }
@@ -136,5 +136,68 @@ const Voice = (() => {
     if (recorder?.state === "recording") recorder.stop();
   }
 
-  return { play, speakWithBrowser, stopSpeaking, start, stop, supported, recording: () => !!recorder };
+  // Hands-free: record continuously and send each utterance once the speaker pauses.
+  let listening = null;
+
+  async function listen(onAudio, onError, isBusy) {
+    const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    const ctx = audioContext();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    ctx.createMediaStreamSource(mic).connect(analyser);
+    const samples = new Float32Array(analyser.fftSize);
+    let take = null, chunks = [], spoken = 0, quiet = 0, idle = 0, noise = 0.01, last = 0;
+
+    function record() {
+      chunks = []; spoken = 0; quiet = 0; idle = 0; last = performance.now();
+      take = new MediaRecorder(mic);
+      const own = chunks;
+      take.ondataavailable = (event) => own.push(event.data);
+      take.start();
+    }
+
+    function finish(send) {
+      const done = take, own = chunks;
+      take = null;
+      if (!done) return;
+      done.onstop = async () => {
+        if (!send) return;
+        try {
+          await onAudio(await toWavBase64(new Blob(own, { type: own[0]?.type })));
+        } catch (error) {
+          onError(error);
+        }
+      };
+      done.stop();
+    }
+
+    const timer = setInterval(() => {
+      // Never listen to our own spoken answer or while a question is being processed.
+      if (source || window.speechSynthesis?.speaking || isBusy() || recorder) { finish(false); return; }
+      if (!take) { record(); return; }
+      // Measure real time: background tabs run timers far less often than asked.
+      const now = performance.now(), passed = now - last;
+      last = now;
+      analyser.getFloatTimeDomainData(samples);
+      const level = Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length);
+      if (level > Math.max(0.025, noise * 3)) {
+        spoken += passed; quiet = 0;
+      } else {
+        noise = noise * 0.95 + level * 0.05;
+        if (spoken) quiet += passed; else idle += passed;
+      }
+      if (spoken && (quiet >= 1200 || spoken + quiet >= 15000)) finish(spoken >= 500);
+      else if (idle >= 5000 && !spoken) finish(false); // drop long silence
+    }, 100);
+
+    listening = () => { clearInterval(timer); finish(false); mic.getTracks().forEach((track) => track.stop()); stopVisualizer(); };
+    visualize(analyser);
+  }
+
+  function stopListening() {
+    listening?.();
+    listening = null;
+  }
+
+  return { play, listen, stopListening, hearing: () => !!listening, speakWithBrowser, stopSpeaking, start, stop, supported, recording: () => !!recorder };
 })();

@@ -91,7 +91,7 @@ def load_settings() -> Settings:
         elevenlabs_model=_text("ELEVENLABS_MODEL", "eleven_v4_turbo"),
         testnet_key=_text("BINANCE_TESTNET_API_KEY"),
         testnet_secret=_text("BINANCE_TESTNET_SECRET"),
-        symbols=_list("DEFAULT_SYMBOLS", ("BTC/USDT", "ETH/USDT", "SOL/USDT")),
+        symbols=_list("DEFAULT_SYMBOLS", ("BTC/USDT", "ETH/USDT", "SOL/USDT", "EVAA/USDT", "AKE/USDT")),
         app_password=_app_password(env_file),
         host="0.0.0.0" if hosted else _text("APP_HOST", "0.0.0.0"),
         port=_port("PORT", 10000) if hosted else _port("APP_PORT", 8000),

@@ -166,6 +166,35 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(socket.receive()["code"], 4401)
 
 
+class AutopilotTests(TerminalTests.__bases__[0]):
+    setUp, tearDown = TerminalTests.setUp, TerminalTests.tearDown
+
+    def event(self, confidence, bias="Bullish"):
+        return {"symbol": "BTC/USDT", "created": time.time(), "source": "autopilot",
+                "report": report(confidence, bias)}
+
+    async def test_bets_virtual_money_only_above_its_threshold(self):
+        t = self.terminal
+        self.assertIsNone(await t.auto_execute(self.event(95)))  # switched off
+        t.trader.set_setting("autopilot", 1)
+        t.trader.set_setting("mode", "testnet")
+        self.assertIsNone(await t.auto_execute(self.event(69)))
+        self.assertIsNone(await t.auto_execute(self.event(90, "Neutral")))
+        self.assertIn("paper", await t.auto_execute(self.event(70)))
+        self.assertEqual(len(t.trader.trades("paper")), 1)
+
+    async def test_scan_picks_the_clearest_free_coin(self):
+        flat = [[i, 100, 101, 99, 100, 10] for i in range(260)]
+        trend = [[i, 100 + i, 102 + i, 99 + i, 101 + i + (i % 3), 10] for i in range(260)]
+
+        async def klines(symbol, timeframe):
+            return symbol, trend if symbol == "ETH/USDT" else flat
+
+        self.terminal.data.fetch_klines = klines
+        self.terminal.settings.symbols = ("BTC/USDT", "ETH/USDT")
+        self.assertEqual(await self.terminal.autopilot_pick("15m"), "ETH/USDT")
+
+
 class AITests(unittest.IsolatedAsyncioTestCase):
     async def test_429_rotates_and_bad_key_stops(self):
         service = GeminiService("test-key", ("a", "b"))

@@ -26,6 +26,9 @@ ORDER_BOOK_DEPTH = 100
 QUOTE_ASSETS = ("USDT", "USDC", "FDUSD", "BTC", "ETH", "BNB")
 # Binance's official host for public spot market data.
 DEFAULT_SPOT_API_URL = "https://data-api.binance.vision"
+# Coins that are not on Binance spot (EVAA, AKE, ...) come from Gate.io USDT perpetuals.
+GATE_URL = "https://api.gateio.ws/api/v4/futures/usdt"
+MOVER_MIN_VOLUME = 5_000_000  # USDT per 24h; thinner contracts are too easy to push around
 
 
 class MarketDataError(RuntimeError):
@@ -63,6 +66,70 @@ class BinanceDataClient:
         self._spot: ccxt.binance | None = None
         self._futures: ccxt.binanceusdm | None = None
         self._futures_retry_at = 0.0
+        self._gate: tuple[float, dict[str, dict]] = (0.0, {})
+
+    async def _gate_get(self, path: str, **params: Any) -> Any:
+        try:
+            async with self._session.get(f"{GATE_URL}{path}", params=params,
+                                         timeout=aiohttp.ClientTimeout(total=15)) as response:
+                response.raise_for_status()
+                return await response.json()
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+            raise MarketDataError(f"Gate.io so'rovi bajarilmadi ({type(exc).__name__})") from exc
+
+    async def gate_tickers(self) -> dict[str, dict]:
+        """All USDT perpetuals on Gate.io, cached for a few seconds."""
+        loaded, tickers = self._gate
+        if tickers and time.monotonic() - loaded < 10:
+            return tickers
+        rows = await self._gate_get("/tickers")
+        tickers = {
+            row["contract"].replace("_", "/"): {
+                "price": float(row.get("last") or 0),
+                "change": float(row.get("change_percentage") or 0),
+                "high": float(row.get("high_24h") or 0),
+                "low": float(row.get("low_24h") or 0),
+                "quote_volume": float(row.get("volume_24h_quote") or 0),
+                "base_volume": float(row.get("volume_24h_base") or 0),
+            }
+            for row in rows
+        }
+        self._gate = (time.monotonic(), tickers)
+        return tickers
+
+    def external(self, symbol: str) -> bool:
+        """True when the pair is not on Binance spot, so it is served by Gate.io."""
+        return bool(self._spot and self._spot.markets) and symbol not in self._spot.markets
+
+    async def _ohlcv(self, symbol: str, timeframe: str, limit: int = HISTORY_CANDLES) -> list[list[float]]:
+        if not self.external(symbol):
+            return await self._spot.fetch_ohlcv(symbol, timeframe, limit=limit)
+        rows = await self._gate_get("/candlesticks", contract=symbol.replace("/", "_"),
+                                    interval=timeframe, limit=limit)
+        return [[int(r["t"]) * 1000, float(r["o"]), float(r["h"]), float(r["l"]), float(r["c"]), float(r["v"])]
+                for r in rows]
+
+    async def watchlist(self, symbols: tuple[str, ...]) -> list[dict]:
+        await self.check_symbol("BTC/USDT")  # makes sure the spot markets are loaded
+        spot = [s for s in symbols if not self.external(s)]
+        try:
+            tickers = await self._spot.fetch_tickers(spot) if spot else {}
+        except ccxt.BaseError as exc:
+            raise MarketDataError(f"Binance so'rovi bajarilmadi ({type(exc).__name__})") from exc
+        gate = await self.gate_tickers() if len(spot) < len(symbols) else {}
+        out = []
+        for s in symbols:
+            if s in tickers:
+                out.append({"symbol": s, "price": tickers[s].get("last"), "change": tickers[s].get("percentage")})
+            elif s in gate:
+                out.append({"symbol": s, "price": gate[s]["price"], "change": gate[s]["change"]})
+        return out
+
+    async def movers(self, count: int = 8) -> list[dict]:
+        """Liquid contracts that moved the most in 24 hours."""
+        liquid = [(s, t) for s, t in (await self.gate_tickers()).items() if t["quote_volume"] >= MOVER_MIN_VOLUME]
+        liquid.sort(key=lambda item: -abs(item[1]["change"]))
+        return [{"symbol": s, "price": t["price"], "change": t["change"]} for s, t in liquid[:count]]
 
     async def __aenter__(self) -> "BinanceDataClient":
         # The threaded resolver avoids aiodns failures that occur on some Windows hosts.
@@ -84,7 +151,7 @@ class BinanceDataClient:
 
     async def _candles(self, symbol: str, timeframe: str) -> tuple[pd.DataFrame, list[float] | None]:
         """Closed candles, plus the still-forming one (kept apart from the indicators)."""
-        rows = await self._spot.fetch_ohlcv(symbol, timeframe, limit=HISTORY_CANDLES)
+        rows = await self._ohlcv(symbol, timeframe)
         df = pd.DataFrame(rows, columns=["timestamp", "open", "high", "low", "close", "volume"])
         # Drop the still-forming candle so indicators do not repaint.
         duration_ms = self._spot.parse_timeframe(timeframe) * 1000
@@ -129,7 +196,11 @@ class BinanceDataClient:
         }
 
     async def _order_book(self, symbol: str) -> dict[str, Any]:
-        book = await self._spot.fetch_order_book(symbol, limit=ORDER_BOOK_DEPTH)
+        if self.external(symbol):
+            raw = await self._gate_get("/order_book", contract=symbol.replace("/", "_"), limit=ORDER_BOOK_DEPTH)
+            book = {side: [[float(l["p"]), float(l["s"])] for l in raw[side]] for side in ("bids", "asks")}
+        else:
+            book = await self._spot.fetch_order_book(symbol, limit=ORDER_BOOK_DEPTH)
         if not book["bids"] or not book["asks"]:
             raise MarketDataError(f"The order book for {symbol} is empty")
         bid_volume = sum(level[1] for level in book["bids"])
@@ -148,6 +219,9 @@ class BinanceDataClient:
 
     async def _funding(self, symbol: str) -> dict[str, Any] | None:
         """Perpetual funding rate. Optional: many spot pairs have no futures market."""
+        if self.external(symbol):
+            data = await self._gate_get(f"/contracts/{symbol.replace('/', '_')}")
+            return {"rate_pct": _num(float(data["funding_rate"]) * 100, 5), "mark_price": _num(data.get("mark_price"))}
         if time.monotonic() < self._futures_retry_at:
             return None
         try:
@@ -168,11 +242,12 @@ class BinanceDataClient:
             "mark_price": _num(data.get("markPrice")),
         }
 
-    async def fetch_klines(self, raw_symbol: str, timeframe: str) -> tuple[str, list[list[float]]]:
+    async def fetch_klines(self, raw_symbol: str, timeframe: str,
+                           limit: int = HISTORY_CANDLES) -> tuple[str, list[list[float]]]:
         """(symbol, rows of [open time ms, o, h, l, c, v]) including the forming candle."""
         symbol = await self.check_symbol(raw_symbol)
         try:
-            return symbol, await self._spot.fetch_ohlcv(symbol, timeframe, limit=HISTORY_CANDLES)
+            return symbol, await self._ohlcv(symbol, timeframe, limit)
         except ccxt.BaseError as exc:
             raise MarketDataError(f"Binance so'rovi bajarilmadi ({type(exc).__name__})") from exc
 
@@ -183,9 +258,11 @@ class BinanceDataClient:
         except ccxt.BaseError as exc:
             raise MarketDataError(f"Binance bilan aloqa yo'q ({type(exc).__name__})") from exc
         market = self._spot.markets.get(symbol)
-        if not market or market.get("active") is False:
-            raise MarketDataError(f"{symbol} Binance spotda faol juftlik emas")
-        return symbol
+        if market and market.get("active") is not False:
+            return symbol
+        if not market and symbol.endswith("/USDT") and symbol in await self.gate_tickers():
+            return symbol
+        raise MarketDataError(f"{symbol} Binance spotda ham, Gate.io futuresda ham topilmadi")
 
     async def fetch_funding(self, symbol: str) -> dict[str, Any] | None:
         return await self._funding(symbol)
@@ -201,6 +278,11 @@ class BinanceDataClient:
                 log.warning("Warm-up failed: %s", type(exc).__name__)
 
     async def fetch_price(self, symbol: str) -> float:
+        if self.external(symbol):
+            rows = await self._gate_get("/tickers", contract=symbol.replace("/", "_"))
+            if not rows:
+                raise MarketDataError(f"{symbol} narxini olib bo'lmadi")
+            return float(rows[0]["last"])
         try:
             return float((await self._spot.fetch_ticker(symbol))["last"])
         except (ccxt.BaseError, TypeError) as exc:
@@ -209,9 +291,18 @@ class BinanceDataClient:
     async def fetch_snapshot(self, raw_symbol: str, timeframes: tuple[str, ...]) -> dict[str, Any]:
         """Collect everything the analyst needs for one trading pair."""
         symbol = await self.check_symbol(raw_symbol)
+        external = self.external(symbol)
+
+        async def ticker_24h() -> dict[str, Any]:
+            if not external:
+                return await self._spot.fetch_ticker(symbol)
+            t = (await self.gate_tickers())[symbol]
+            return {"last": t["price"], "percentage": t["change"], "high": t["high"], "low": t["low"],
+                    "baseVolume": t["base_volume"], "quoteVolume": t["quote_volume"]}
+
         try:
             ticker, book, funding, *frames = await asyncio.gather(
-                self._spot.fetch_ticker(symbol),
+                ticker_24h(),
                 self._order_book(symbol),
                 self._funding(symbol),
                 *(self._candles(symbol, tf) for tf in timeframes),
@@ -239,5 +330,14 @@ class BinanceDataClient:
             "funding": funding,
             "order_book": book,
             "timeframes": {tf: self._summarize_timeframe(c, price) for tf, c in zip(timeframes, frames)},
+            "source": "Gate.io USDT perpetual" if external else "Binance spot",
         }
+        if symbol != "BTC/USDT":  # altcoins mostly follow bitcoin
+            try:
+                btc = add_indicators((await self._candles("BTC/USDT", "1h"))[0]).iloc[-1]
+                snapshot["bitcoin_context_1h"] = {
+                    name: _num(btc[name], 6) for name in ("close", "ema_20", "ema_50", "ema_200", "rsi_14", "macd_hist")
+                }
+            except (ccxt.BaseError, MarketDataError) as exc:
+                log.warning("Bitcoin context unavailable: %s", exc)
         return snapshot

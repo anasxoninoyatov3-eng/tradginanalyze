@@ -2,3 +2,9 @@
 body { overflow-x: hidden; }
 #mic.recording { background: #F6465D; color: #fff; animation: pulse 1s infinite; }
 @keyframes pulse { 50% { transform: scale(1.08); } }
+body { background-image: radial-gradient(900px 400px at 10% -10%, rgb(252 213 53 / .08), transparent), radial-gradient(700px 500px at 110% 10%, rgb(74 163 255 / .08), transparent); }
+#hands[aria-pressed="true"] { border-color: #0ECB81; color: #0ECB81; }
+#ap-toggle { background: #FCD535; color: #000; }
+#ap-toggle[aria-pressed="true"] { background: #F6465D; color: #fff; }
+.meter { height: 6px; border-radius: 6px; background: #2B3139; overflow: hidden; }
+.meter > div { height: 100%; background: #FCD535; }

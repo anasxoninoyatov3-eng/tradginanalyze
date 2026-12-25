@@ -40,6 +40,10 @@ Rules:
 - Indicators use closed candles only. forming_candle_ohlcv is unfinished: weigh it, but it is not a close.
 - A null value means unavailable. Do not guess it or comment on it.
 - invalidation is the price that proves the bias wrong.
+- reasons: 3 to 5 short concrete reasons for the bias, each citing a number from the snapshot.
+- bitcoin_context_1h, when present, is bitcoin's own state. Lower confidence for an altcoin trade against it.
+- When source is Gate.io, this is a small perpetual contract that is easy to manipulate: say so in risks
+  and be more cautious with confidence and stop distance.
 - Write every free-text field in Uzbek (Latin script). Keep bias as Bullish, Bearish or Neutral.
 - voice_summary_uz is read aloud: 1 or 2 short natural Uzbek sentences, at most 220 characters, no
   symbols, lists or abbreviations (say "bitkoin", "stop loss"), round prices. If the user asked a
@@ -77,6 +81,7 @@ class Report(BaseModel):
     bullish_setup: Setup
     bearish_setup: Setup
     invalidation: float
+    reasons: list[str]
     risks: list[str]
     voice_summary_uz: str
 
@@ -143,19 +148,22 @@ class GeminiService:
         self.tts_voice = tts_voice
         self._client = _client(api_key, 15)  # give up quickly and try the next model
         self._tts_client = _client(api_key, 45, api_version="v1beta")  # TTS needs v1beta
+        self._deep_client = _client(api_key, 30)  # large models that are allowed to think
         self._cooldown: dict[str, float] = {}
         self._slow: dict[str, float] = {}  # recently overloaded models are tried last
 
     async def close(self) -> None:
         await self._client.aio.aclose()
         await self._tts_client.aio.aclose()
+        await self._deep_client.aio.aclose()
 
-    async def _rotate(self, models: tuple[str, ...], call: Callable[[str], Awaitable[T]]) -> tuple[T, str]:
+    async def _rotate(self, models: tuple[str, ...], call: Callable[[str], Awaitable[T]],
+                      deep: bool = False) -> tuple[T, str]:
         """Try models in order; skip any that are rate limited or failing."""
         failures: list[str] = []
         now = time.monotonic()
         # A busy lite model is still a better bet than a slow large one: only reorder within each group.
-        for model in sorted(models, key=lambda m: ("lite" not in m, self._slow.get(m, 0) > now)):
+        for model in sorted(models, key=lambda m: (("lite" in m) == deep, self._slow.get(m, 0) > now)):
             wait = self._cooldown.get(model, 0) - time.monotonic()
             if wait > 0:
                 failures.append(f"{model}: {int(wait)}s kutish")
@@ -187,7 +195,7 @@ class GeminiService:
         raise AIError("Hech bir Gemini modeli javob bermadi: " + "; ".join(failures))
 
     async def analyze(
-        self, snapshot: dict[str, Any], timeframe: str, question: str = ""
+        self, snapshot: dict[str, Any], timeframe: str, question: str = "", deep: bool = False
     ) -> tuple[Report, str]:
         prompt = f"Primary timeframe: {timeframe}\n"
         if question:
@@ -195,7 +203,7 @@ class GeminiService:
         prompt += f"Market snapshot:\n{json.dumps(_compact(snapshot), separators=(',', ':'))}"
 
         async def call(model: str) -> Report:
-            response = await self._client.aio.models.generate_content(
+            response = await (self._deep_client if deep else self._client).aio.models.generate_content(
                 model=model,
                 contents=prompt,
                 config=types.GenerateContentConfig(
@@ -212,7 +220,10 @@ class GeminiService:
 
         # Lite models fail fast when busy, so give them a second pass before the slow ones.
         lite = tuple(m for m in self.models if "lite" in m)
-        return await self._rotate(lite + lite + tuple(m for m in self.models if "lite" not in m), call)
+        heavy = tuple(m for m in self.models if "lite" not in m)
+        if deep:
+            return await self._rotate(heavy[:1] + lite, call, deep=True)  # one slow try at most
+        return await self._rotate(lite + lite + heavy, call)
 
     async def understand(self, text: str = "", wav: bytes = b"") -> Question:
         """Turn a typed or spoken question into transcript, pair and timeframe."""

@@ -107,3 +107,18 @@ def swing_levels(df: pd.DataFrame, price: float, wing: int = 3, max_levels: int 
         "resistance": sorted({float(v) for v in highs if v > price})[:max_levels],
         "support": sorted({float(v) for v in lows if v < price}, reverse=True)[:max_levels],
     }
+
+
+def opportunity_score(df: pd.DataFrame) -> float:
+    """How clear the setup looks on closed candles. Positive leans long, negative short; 0 is flat."""
+    last = add_indicators(df).iloc[-1]
+    close = last["close"]
+    score = 0.0
+    for fast, slow in ((close, last["ema_20"]), (last["ema_20"], last["ema_50"]), (last["ema_50"], last["ema_200"])):
+        score += int(fast > slow) - int(fast < slow)  # equal means flat, not bearish
+    score += int(last["macd_hist"] > 0) - int(last["macd_hist"] < 0)
+    if last["rsi_14"] > 75 or last["rsi_14"] < 25:  # stretched: chasing is worse
+        score *= 0.5
+    volume = last["volume"] / last["volume_sma_20"] if last["volume_sma_20"] > 0 else 1.0
+    score *= min(2.0, max(0.5, volume))
+    return float(score) if score == score else 0.0

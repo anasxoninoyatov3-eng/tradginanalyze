@@ -24,7 +24,12 @@
       summary { @apply cursor-pointer select-none font-semibold py-1; }
     }
     @layer components {
-      .card { @apply bg-card border border-line rounded-xl p-3; }
+      .card { @apply bg-card/90 border border-line rounded-2xl p-3 shadow-lg shadow-black/30; }
+      .hero { @apply rounded-2xl p-3 border border-gold/40 bg-linear-to-r from-gold/15 via-card to-card; }
+      .logo { @apply grid place-items-center size-10 rounded-xl bg-gold text-black text-lg shrink-0; }
+      .strip { @apply flex gap-2 overflow-x-auto py-1; scrollbar-width: none; }
+      .coin { @apply border border-line bg-card rounded-xl px-3 py-1 text-left whitespace-nowrap aria-pressed:border-gold aria-pressed:bg-gold/10; }
+      .primary { @apply bg-gold text-black border-gold; }
       .pill { @apply border border-line rounded-lg px-3 min-h-9 whitespace-nowrap aria-pressed:border-gold aria-pressed:text-gold; }
       .btn { @apply rounded-lg px-4 min-h-10 font-semibold border border-line; }
       .stat { @apply border border-line rounded-lg px-2 py-1; }
@@ -41,54 +46,80 @@
     <button class="btn bg-gold text-black">Kirish</button>
   </form>
 
-  <div id="app" class="max-w-[1500px] mx-auto px-2 pb-28" hidden>
-    <header class="flex flex-wrap items-center gap-2 py-2">
-      <div id="symbols" class="flex gap-1 flex-wrap"></div>
-      <form id="search" class="flex"><input id="custom" class="w-28 uppercase" placeholder="Qidirish" maxlength="20" autocapitalize="characters" aria-label="Juftlik qidirish"></form>
-      <div id="timeframes" class="flex gap-1 flex-wrap"></div>
-      <button id="copilot-btn" class="btn glow text-gold border-gold ml-auto"><i class="fa-solid fa-microphone-lines mr-1" aria-hidden="true"></i> AI Voice Co-Pilot</button>
+  <div id="app" class="max-w-[1500px] mx-auto px-2 sm:px-4 pb-28" hidden>
+    <header class="flex flex-wrap items-center gap-2 py-3">
+      <div class="flex items-center gap-2 mr-auto">
+        <span class="logo"><i class="fa-solid fa-chart-line" aria-hidden="true"></i></span>
+        <div class="leading-tight"><div class="font-bold text-base">AI Trading Terminal</div><div class="text-xs text-muted">virtual savdo · jonli bozor</div></div>
+      </div>
+      <form id="search" class="flex"><input id="custom" class="w-32 uppercase" placeholder="Tanga qidirish" maxlength="20" autocapitalize="characters" aria-label="Juftlik qidirish"></form>
+      <button id="copilot-btn" class="btn glow text-gold border-gold"><i class="fa-solid fa-microphone-lines mr-1" aria-hidden="true"></i> Co-Pilot</button>
     </header>
 
-    <div class="grid gap-2 lg:grid-cols-[minmax(0,1fr)_400px]">
-      <main class="flex flex-col gap-2 min-w-0">
+    <nav id="symbols" class="strip" aria-label="Tangalar"></nav>
+    <div class="flex items-center gap-2 mt-1">
+      <span class="text-xs text-muted whitespace-nowrap"><i class="fa-solid fa-fire text-gold mr-1" aria-hidden="true"></i>Trendda</span>
+      <div id="movers" class="strip min-w-0"></div>
+    </div>
+
+    <section class="hero mt-2">
+      <div class="flex flex-wrap items-center gap-3">
+        <span class="logo"><i class="fa-solid fa-robot" aria-hidden="true"></i></span>
+        <div class="mr-auto min-w-0">
+          <div class="font-bold">Avtopilot <span class="text-xs text-muted font-normal">o'zi tanlaydi, tahlil qiladi, virtual stavka qiladi</span></div>
+          <div id="ap-status" class="text-xs text-muted">O'chirilgan</div>
+        </div>
+        <select id="ap-timeframe" aria-label="Avtopilot taymfreymi"><option value="5m">5m</option><option value="15m">15m</option><option value="1h">1h</option><option value="4h">4h</option></select>
+        <select id="ap-minutes" aria-label="Tekshirish oralig'i"><option value="5">har 5 daqiqa</option><option value="15">har 15 daqiqa</option><option value="30">har 30 daqiqa</option><option value="60">har 1 soat</option></select>
+        <select id="ap-confidence" aria-label="Kerakli ishonch"><option value="60">ishonch 60%+</option><option value="65">ishonch 65%+</option><option value="70">ishonch 70%+</option><option value="75">ishonch 75%+</option><option value="80">ishonch 80%+</option></select>
+        <button id="ap-toggle" class="btn" aria-pressed="false">Yoqish</button>
+      </div>
+      <ul id="ap-log" class="text-xs text-muted mt-2 flex flex-col gap-0.5"></ul>
+    </section>
+
+    <div class="grid gap-3 mt-3 lg:grid-cols-[minmax(0,1fr)_400px]">
+      <main class="flex flex-col gap-3 min-w-0">
         <section class="card">
           <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <strong id="pair" class="text-base"></strong>
-            <span id="price" class="text-2xl font-bold tabular-nums">—</span>
+            <span id="price" class="text-3xl font-bold tabular-nums">—</span>
             <span id="change"></span>
             <span id="funding" class="ml-auto text-xs border border-line rounded px-2 py-0.5">Funding —</span>
             <span id="live" class="text-xs text-muted">● ulanmoqda</span>
           </div>
-          <div id="chart" class="h-[320px] sm:h-[440px] lg:h-[560px] mt-2"></div>
-          <p class="text-xs text-muted flex gap-3 mt-1"><span class="text-[#4aa3ff]">EMA 20</span><span class="text-[#c77dff]">EMA 50</span><span class="text-gold">EMA 200</span></p>
+          <div id="timeframes" class="flex gap-1 flex-wrap mt-2"></div>
+          <div id="chart" class="h-[320px] sm:h-[440px] lg:h-[540px] mt-2"></div>
+          <p class="text-xs text-muted flex gap-3 mt-1"><span class="text-[#4aa3ff]">EMA 20</span><span class="text-[#c77dff]">EMA 50</span><span class="text-gold">EMA 200</span><span id="source" class="ml-auto"></span></p>
           <div class="mt-2">
             <div class="flex justify-between text-xs"><span id="bid-pct" class="text-up">Xarid —</span><span class="text-muted">Order book</span><span id="ask-pct" class="text-down">Sotuv —</span></div>
             <div class="h-2 rounded bg-down overflow-hidden mt-1"><div id="bid-bar" class="h-full bg-up" style="width:50%"></div></div>
           </div>
         </section>
-        <div class="flex gap-2">
-          <button id="analyze" class="btn bg-gold text-black border-gold flex-1">AI tahlil</button>
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="analyze" class="btn primary flex-1"><i class="fa-solid fa-wand-magic-sparkles mr-1" aria-hidden="true"></i> AI tahlil</button>
           <button id="replay" class="btn" hidden><i class="fa-solid fa-volume-high mr-1" aria-hidden="true"></i> Eshitish</button>
+          <label class="flex items-center gap-2"><input id="deep" type="checkbox" class="size-4"> Chuqur tahlil (sekinroq)</label>
         </div>
         <p id="status" role="status" class="text-muted min-h-5"></p>
       </main>
 
-      <aside class="flex flex-col gap-2 min-w-0">
-        <details id="copilot" class="card">
-          <summary>AI Co-Pilot</summary>
+      <aside class="flex flex-col gap-3 min-w-0">
+        <details id="copilot" class="card" open>
+          <summary><i class="fa-solid fa-headset text-gold mr-1" aria-hidden="true"></i> AI Co-Pilot</summary>
           <form id="ask" class="flex gap-2 mt-2">
-            <input id="question" class="flex-1 min-w-0" placeholder="Masalan: ETH long ochsa bo'ladimi?" maxlength="500">
+            <input id="question" class="flex-1 min-w-0" placeholder="Masalan: EVAA ni olsa bo'ladimi?" maxlength="500">
             <button class="btn">So'rash</button>
           </form>
+          <button id="hands" class="btn w-full mt-2" aria-pressed="false"><i class="fa-solid fa-ear-listen mr-1" aria-hidden="true"></i> <span>Eshitish rejimi: o'chiq</span></button>
           <label class="flex items-center gap-2 mt-2"><input id="voice-on" type="checkbox" class="size-4" checked> Javobni ovozda o'qish</label>
           <canvas id="wave" class="w-full h-12 mt-2"></canvas>
           <p id="voice-hint" class="text-xs text-muted"></p>
         </details>
 
-        <div id="report" class="flex flex-col gap-2"></div>
+        <div id="report" class="flex flex-col gap-3"></div>
 
         <details class="card" open>
-          <summary>Trading &amp; Auto-Bet</summary>
+          <summary><i class="fa-solid fa-wallet text-gold mr-1" aria-hidden="true"></i> Trading &amp; Auto-Bet</summary>
           <div class="flex flex-col gap-2 mt-2">
             <div class="flex gap-2">
               <select id="mode" class="flex-1" aria-label="Savdo rejimi"><option value="paper">Paper (virtual)</option><option value="testnet">Futures Testnet</option></select>

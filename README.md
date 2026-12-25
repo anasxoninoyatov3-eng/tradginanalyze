@@ -57,6 +57,13 @@ Windows Firewall so'rasa, faqat "Private networks"ga ruxsat bering. Portlarni in
 Bepul tarifda server harakatsiz qolsa uxlaydi va `data/` dagi savdo tarixi saqlanmaydi: Auto-Watch va
 Stop-Loss kuzatuvi uyqu paytida ishlamaydi.
 
+## Avtopilot, yangi tangalar va eshitish rejimi
+
+- **Avtopilot**: tangalar ro'yxatini indikatorlar bilan tekshiradi, eng aniq holatdagisini AI ga beradi va
+  ishonch tanlangan chegaradan yuqori bo'lsa **faqat Paper (virtual)** savdo ochadi.
+- Binance spotda yo'q tangalar (EVAA, AKE va boshqalar) **Gate.io USDT futures** ma'lumotidan olinadi.
+- **Eshitish rejimi**: mikrofon doim tinglaydi, gapirib to'xtaganingizda savol yuboriladi.
+
 ## Savdo qoidalari
 
 - Paper: virtual $10,000, komissiya 0.04%, leverage 5x gacha, spot narxi bo'yicha.
